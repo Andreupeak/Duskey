@@ -66,4 +66,39 @@ final class LocationPrivacyTests: XCTestCase {
             XCTAssertEqual($0 as? LocationLookupError, .responseTooLarge)
         }
     }
+
+    func testOfflineCountryLabelsUseSavedCoordinates() {
+        XCTAssertEqual(LocationCoordinate(latitude: 52.5, longitude: 13.4)?.countryCode, "DE")
+        XCTAssertEqual(LocationCoordinate(latitude: 12.97, longitude: 77.59)?.roundedForStorage.countryCode, "IN")
+        XCTAssertEqual(LocationCoordinate(latitude: -33.9, longitude: 151.2)?.countryCode, "AU")
+        XCTAssertEqual(LocationCoordinate(latitude: -29.3, longitude: 27.6)?.countryCode, "LS")
+        XCTAssertNil(LocationCoordinate(latitude: 0, longitude: 0)?.countryCode)
+        XCTAssertEqual(LocationCoordinate(latitude: -2.5, longitude: -74.1)?.displayCoordinates, "2.5° S, 74.1° W")
+    }
+
+    func testClockWarningHandlesTravelDSTAndDateLine() throws {
+        let india = try XCTUnwrap(TimeZone(identifier: "Asia/Kolkata"))
+        let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+        let date = Date(timeIntervalSince1970: 1_751_328_000)
+        let germany = try XCTUnwrap(LocationCoordinate(latitude: 52.5, longitude: 13.4))
+        let bengaluru = try XCTUnwrap(LocationCoordinate(latitude: 13, longitude: 77.6))
+        let kiritimati = try XCTUnwrap(LocationCoordinate(latitude: 1.9, longitude: -157.4))
+        XCTAssertTrue(germany.differsFromClock(in: india, at: date))
+        XCTAssertFalse(germany.differsFromClock(in: berlin, at: date))
+        XCTAssertFalse(bengaluru.differsFromClock(in: india, at: date))
+        XCTAssertFalse(kiritimati.differsFromClock(in: try XCTUnwrap(TimeZone(secondsFromGMT: 50400)), at: date))
+    }
+
+    func testMacRefreshSkipsOldAndFutureFixes() {
+        let start = Date(timeIntervalSince1970: 1000)
+        let now = start.addingTimeInterval(10)
+        func accepts(_ offset: TimeInterval) -> Bool {
+            LocationAuthorization.acceptsFix(at: start.addingTimeInterval(offset), requestedAt: start, now: now)
+        }
+        XCTAssertFalse(accepts(-180))
+        XCTAssertFalse(accepts(-6))
+        XCTAssertFalse(accepts(120))
+        XCTAssertTrue(accepts(-1))
+        XCTAssertTrue(accepts(10))
+    }
 }

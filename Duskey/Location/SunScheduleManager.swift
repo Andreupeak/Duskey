@@ -11,13 +11,18 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
     private var locationManager: CLLocationManager?
     private var locationTimeoutTimer: Timer?
     private var waitingForAuthorization = false
+    private var requestedAt: Date?
+    private var displayedCoordinate: LocationCoordinate?
+    private var countryCode: String?
+    @Published private(set) var timeZoneID = TimeZone.current.identifier
+    @Published private(set) var clockMismatch = false
     private var approximateTask: Task<Void, Never>?
     private var approximateRequestID: UUID?
     private var solarRefreshStart = Date.distantPast
     private(set) var nextSolarRefresh = Date.distantPast
     private var events: SolarEvents?
 
-    @Published private(set) var isAuthorized = false
+    private var isAuthorized = false
     @Published private(set) var lastError: String?
     @Published private(set) var isLocating = false
     @Published private(set) var isFetchingApproximateLocation = false
@@ -42,6 +47,14 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
         }
     }
 
+    var regionLabel: String? {
+        guard let displayedCoordinate else { return nil }
+        return countryCode.flatMap { Locale.current.localizedString(forRegionCode: $0) }
+            ?? displayedCoordinate.displayCoordinates
+    }
+
+    var coordinateLabel: String? { displayedCoordinate?.displayCoordinates }
+
     var locationLabel: String {
         guard Preferences.shared.hasSavedLocation else { return "No saved location" }
         switch Preferences.shared.solarLocationSource {
@@ -63,18 +76,23 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
         let action = LocationStartupAction.resolve(source: prefs.solarLocationSource,
                                                     isAuthorized: isAuthorized)
         if action == .refreshAuthorizedMacLocation {
-            requestMacLocation()
+            beginMacLocationRequest()
+        } else {
+            cancelPendingRequests()
         }
     }
 
     func requestMacLocation() {
         cancelPendingRequests()
-        Preferences.shared.solarLocationSource = .precise
         lastError = nil
         guard !AppRuntime.isUITesting || AppRuntime.testsRealMacLocation else {
-            lastError = "Mac location is simulated in UI test mode. Use manual coordinates."
+            saveLocation(latitude: 12.97, longitude: 77.59, source: .precise)
             return
         }
+        beginMacLocationRequest()
+    }
+
+    private func beginMacLocationRequest() {
         let locationManager = prepareLocationManager()
         updateAuthorization(using: locationManager)
         // Read the delegate-backed authorization status. Synchronous
@@ -82,13 +100,11 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
         switch locationManager.authorizationStatus {
         case .authorizedAlways:
             isLocating = true
-            if let cached = locationManager.location,
-               cached.horizontalAccuracy >= 0, abs(cached.timestamp.timeIntervalSinceNow) <= 300 {
-                applyMacLocation(cached)
-                return
-            }
+            // A refresh should actually request a fix. Ignore stale initial
+            // updates and stop on the first recent one or the 15-second deadline.
+            requestedAt = Date()
             beginLocationTimeout()
-            locationManager.requestLocation()
+            locationManager.startUpdatingLocation()
         case .notDetermined:
             isLocating = true
             beginLocationTimeout(waitingForAuthorization: true)
@@ -96,26 +112,34 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
             // it forward so macOS can present the authorization request.
             NSApp.activate()
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.isLocating,
-                      Preferences.shared.solarLocationSource == .precise else { return }
+                guard let self, self.isLocating, self.waitingForAuthorization else { return }
                 self.locationManager?.requestWhenInUseAuthorization()
             }
         case .denied, .restricted:
+            cancelPendingRequests()
+            needsSettings = true
             lastError = "Location access is denied. Open System Settings or enter coordinates manually."
         @unknown default:
+            cancelPendingRequests()
             lastError = "Mac location is unavailable. Enter coordinates manually."
         }
     }
 
     @discardableResult
     func useManualCoordinates(latitude: Double, longitude: Double) -> Bool {
-        guard LocationCoordinate(latitude: latitude, longitude: longitude) != nil else {
+        saveLocation(latitude: latitude, longitude: longitude, source: .manual)
+    }
+
+    @discardableResult
+    private func saveLocation(latitude: Double, longitude: Double, source: SolarLocationSource) -> Bool {
+        // Commit the source only with a usable result. A cancelled editor or
+        // failed lookup must leave the previous schedule and its label intact.
+        guard Preferences.shared.setCoordinates(latitude: latitude, longitude: longitude,
+                                                source: source) else {
             lastError = "Latitude must be −90 to 90 and longitude −180 to 180."
             return false
         }
         cancelPendingRequests()
-        Preferences.shared.solarLocationSource = .manual
-        Preferences.shared.setCoordinates(latitude: latitude, longitude: longitude)
         lastError = nil
         refreshSolarTimes()
         AutoBacklightController.shared.evaluateAndApply()
@@ -124,21 +148,16 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
 
     func beginManualEntry() {
         cancelPendingRequests()
-        Preferences.shared.solarLocationSource = .manual
         lastError = nil
     }
 
     // Called only by the user's explicit IP lookup confirmation. Never a fallback.
     func requestApproximateLocationFromInternet() {
         cancelPendingRequests()
-        Preferences.shared.solarLocationSource = .approximate
         isFetchingApproximateLocation = true
         lastError = nil
         if AppRuntime.isUITesting {
-            Preferences.shared.setCoordinates(latitude: 52.5, longitude: 13.4)
-            isFetchingApproximateLocation = false
-            refreshSolarTimes()
-            AutoBacklightController.shared.evaluateAndApply()
+            saveLocation(latitude: 52.5, longitude: 13.4, source: .approximate)
             return
         }
         let requestID = UUID()
@@ -146,14 +165,9 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
         approximateTask = Task { [weak self] in
             do {
                 let coordinate = try await LocationLookupClient.fetchCoordinates()
-                guard let self, !Task.isCancelled, self.approximateRequestID == requestID,
-                      Preferences.shared.solarLocationSource == .approximate else { return }
-                self.isFetchingApproximateLocation = false
-                self.approximateRequestID = nil
+                guard let self, !Task.isCancelled, self.approximateRequestID == requestID else { return }
                 self.approximateTask = nil
-                Preferences.shared.setCoordinates(latitude: coordinate.latitude, longitude: coordinate.longitude)
-                self.refreshSolarTimes()
-                AutoBacklightController.shared.evaluateAndApply()
+                self.saveLocation(latitude: coordinate.latitude, longitude: coordinate.longitude, source: .approximate)
             } catch {
                 guard let self, !Task.isCancelled, self.approximateRequestID == requestID else { return }
                 self.isFetchingApproximateLocation = false
@@ -180,7 +194,11 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
         locationTimeoutTimer?.invalidate()
         locationTimeoutTimer = nil
         waitingForAuthorization = false
+        requestedAt = nil
         locationManager?.stopUpdatingLocation()
+        locationManager?.delegate = nil
+        locationManager = nil
+        if needsSettings { needsSettings = false }
         if isLocating { isLocating = false }
         if isFetchingApproximateLocation { isFetchingApproximateLocation = false }
     }
@@ -193,6 +211,16 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
 
     func refreshSolarTimes(at now: Date = Date()) {
         let prefs = Preferences.shared
+        let coordinate = prefs.hasSavedLocation
+            ? LocationCoordinate(latitude: prefs.latitude, longitude: prefs.longitude) : nil
+        if displayedCoordinate != coordinate {
+            displayedCoordinate = coordinate
+            countryCode = coordinate?.countryCode
+        }
+        let zone = TimeZone.current
+        if timeZoneID != zone.identifier { timeZoneID = zone.identifier }
+        let mismatch = coordinate?.differsFromClock(in: zone, at: now) ?? false
+        if clockMismatch != mismatch { clockMismatch = mismatch }
         events = prefs.hasSavedLocation
             ? SolarCalculator.calculateSunriseSunset(latitude: prefs.latitude, longitude: prefs.longitude, date: now) : nil
         if sunrise != events?.sunrise { sunrise = events?.sunrise }
@@ -261,37 +289,30 @@ final class SunScheduleManager: NSObject, ObservableObject, @preconcurrency CLLo
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard manager === locationManager, isLocating else { return }
         updateAuthorization(using: manager)
-        // Initial delegate callbacks and later permission changes must not select a
-        // source or start a request unless the user is waiting for this request.
-        guard isLocating, Preferences.shared.solarLocationSource == .precise else { return }
-        if isAuthorized {
-            requestMacLocation()
-        } else if manager.authorizationStatus == .denied || manager.authorizationStatus == .restricted {
+        if isAuthorized && waitingForAuthorization {
+            beginMacLocationRequest()
+        } else if needsSettings {
             cancelPendingRequests()
+            needsSettings = true
             lastError = "Location access is denied. Use System Settings or manual coordinates."
         }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard isLocating, Preferences.shared.solarLocationSource == .precise,
+        guard manager === locationManager, isLocating, let requestedAt,
               let location = locations.last, location.horizontalAccuracy >= 0,
-              abs(location.timestamp.timeIntervalSinceNow) <= 300 else { return }
-        applyMacLocation(location)
+              LocationAuthorization.acceptsFix(at: location.timestamp, requestedAt: requestedAt) else { return }
+        saveLocation(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
+                     source: .precise)
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        guard isLocating, Preferences.shared.solarLocationSource == .precise else { return }
+        guard manager === locationManager, isLocating else { return }
+        if (error as? CLError)?.code == .locationUnknown { return }
         cancelPendingRequests()
+        needsSettings = (error as? CLError)?.code == .denied
         lastError = "Mac location could not be determined. Try again or enter coordinates manually."
-    }
-
-    private func applyMacLocation(_ location: CLLocation) {
-        guard Preferences.shared.setCoordinates(latitude: location.coordinate.latitude,
-                                                longitude: location.coordinate.longitude) else { return }
-        cancelPendingRequests()
-        lastError = nil
-        refreshSolarTimes()
-        AutoBacklightController.shared.evaluateAndApply()
     }
 }

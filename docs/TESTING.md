@@ -1,13 +1,14 @@
 # Testing and validation
 
-## Current efficiency changes — 2026-11-05
+## Efficiency and location checks — 2026-12-12
 
-These changes were implemented and reviewed from source only, at the user's request to avoid
-builds, app launches, tests, dependency downloads, and cache recreation. The validation records
-below describe earlier releases and do not certify the current changes. No measured RAM/CPU
-reduction or resolution of the reported roughly 350 MB footprint is claimed.
+The core suite now covers wake deadlines, input across dark schedules, stale location fixes,
+source and timestamp persistence, offline country lookup, and clock mismatch warnings.
+An isolated controller stress run exercised 400,000 callbacks with simulated idle input and
+hardware. A separate offscreen exercise repeatedly created and released the SwiftUI settings
+host. Neither test covers long-running CoreBrightness or the live status item.
 
-When runtime validation is authorized, cover the real status-item popover separately from the
+For long-running validation, cover the real status-item popover separately from the
 Debug window: repeated open/close cycles, native picker menus, Escape/outside-click dismissal,
 IP confirmation, resizing across modes, and unsaved slot edits/setup progress after reopening.
 Exercise short/global/slot timeouts, input restoration after the timeout is removed, continuous
@@ -68,6 +69,12 @@ For reproducible website captures, launch this isolated build with one of
 `--showcase-system`, `--showcase-sun-cycle`, `--showcase-time-slots`, or `--showcase-idle`.
 These Debug-only fixtures seed the sample settings described in `website/ASSETS.md`.
 They never read existing app preferences, access keyboard hardware, or request location.
+
+In the Sun Cycle showcase, click the location label and the chevron separately. Both should
+toggle details. The default sample is in Germany. Simulated Mac Location switches to India,
+shows an update time, and recalculates the schedule. Opening Manual without saving should
+preserve the source. Confirming IP Estimate switches back to Germany. Forgetting the location
+clears the label, timestamp, warning and solar times.
 
 Check setup navigation, each mode, all menus, adding/editing/deleting slots, invalid and overlapping
 ranges, scrolling to the bottom, keyboard navigation, and light/dark appearance. Verify that closed

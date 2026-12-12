@@ -1,11 +1,11 @@
 # Privacy
 
-This policy describes the source code in this repository. It was reviewed on 2026-10-23.
+This policy describes the source code in this repository. Location handling was updated on 2026-12-12.
 
 ## Data on your Mac
 
 Duskey saves brightness settings, daily schedules, timeout durations, setup completion, selected
-location source, and optional region coordinates in macOS UserDefaults under the app's bundle identifier
+location source, last successful location update time, and optional region coordinates in macOS UserDefaults under the app's bundle identifier
 (`Andreupeak.Duskey` for the upstream app). There is no account or Duskey-operated server.
 
 Coordinates from every source are validated and rounded to one decimal place before storage.
@@ -15,7 +15,7 @@ or work. UserDefaults is unencrypted and may be readable by software running as 
 in system backups. Duskey does not claim to securely erase existing backups.
 
 Open **Periodic → Sun Cycle**, expand location details, and select **Forget Saved Location** to
-cancel pending lookups and remove the saved coordinates. This also switches the source to Manual.
+cancel pending lookups and remove the saved coordinates and update time. This also switches the source to Manual.
 It does not revoke Apple's location permission; use **System Settings → Privacy & Security → Location Services**.
 Time Slots and System Control work without a saved location.
 
@@ -37,8 +37,13 @@ Duskey has a new bundle identifier; no permission is transferred or bypassed.
 | Source | Trigger | Network and retention |
 | --- | --- | --- |
 | Manual | You save valid latitude and longitude | Duskey makes no location network request; rounded coordinates stay on your Mac |
-| Mac Location | You select it; on later launches only if selected and already authorized | Uses Apple's Core Location services, which may use Wi-Fi and Apple's network services; only rounded coordinates are saved by Duskey |
+| Mac Location | You select it; on later launches only if selected and already authorized | Uses Apple's Core Location services, which may use Wi-Fi and Apple's network services; Duskey saves rounded coordinates and the update time |
 | IP Estimate | You select it and confirm the disclosure | Sends an HTTPS request to `ipapi.co`; that provider sees your public IP and standard connection/request metadata, including a generic `Duskey` user agent; Duskey saves rounded coordinates |
+
+The approximate country name is computed locally from the rounded coordinates using bundled
+[public domain Natural Earth data](https://www.naturalearthdata.com/about/terms-of-use/).
+Duskey does not contact a reverse geocoding service. It keeps only the latest saved region and
+update time. A failed refresh leaves those values and the previous source in place.
 
 IP Estimate is optional, may be inaccurate with VPNs or mobile networks, and is never an automatic
 fallback or startup lookup. The provider's own [privacy policy](https://ipapi.co/privacy/) governs its

@@ -113,4 +113,41 @@ final class AutomationPolicyTests: XCTestCase {
             XCTAssertTrue(state.isOff)
         }
     }
+
+    func testOnlyPollsQuicklyWhenInputCanRelightKeyboard() {
+        var state = InactivityState()
+        func delay(timeout: Double? = 2, idle: Double = 3, grace: Double = 0,
+                   lit: Bool = true, awake: Bool = true) -> Double? {
+            state.nextCheck(timeout: timeout, idleSeconds: idle, graceRemaining: grace,
+                            canRelight: lit, screenAwake: awake)
+        }
+        XCTAssertNil(delay(timeout: nil))
+        XCTAssertEqual(delay(idle: 0.25), 1.75)
+        XCTAssertEqual(delay(grace: 7), 7)
+        state.update(idleSeconds: 3, timeout: 2, withinGracePeriod: false, uptime: 12)
+        XCTAssertEqual(delay(), 0.08)
+        XCTAssertEqual(delay(timeout: nil), 0.08)
+        XCTAssertNil(delay(lit: false))
+        XCTAssertNil(delay(awake: false))
+        XCTAssertEqual(delay(idle: .nan), 0.5)
+        state.update(idleSeconds: 0.06, timeout: 2, withinGracePeriod: false, uptime: 12.08)
+        XCTAssertEqual(delay(idle: 0.06), 1.94)
+    }
+
+    func testInputDuringDarkScheduleReleasesIdleLatchAtBoundary() {
+        var state = InactivityState()
+        state.update(idleSeconds: 2, timeout: 2, withinGracePeriod: false, uptime: 12)
+        state.update(idleSeconds: 302, timeout: nil, withinGracePeriod: false, uptime: 312)
+        XCTAssertTrue(state.isOff)
+        state.update(idleSeconds: 10, timeout: 30, withinGracePeriod: false, uptime: 372)
+        XCTAssertFalse(state.isOff)
+    }
+
+    func testSubsequentIdlePeriodStillRequiresNewInput() {
+        var state = InactivityState()
+        state.update(idleSeconds: 2, timeout: 2, withinGracePeriod: false, uptime: 12)
+        state.update(idleSeconds: 7, timeout: 2, withinGracePeriod: false, uptime: 312)
+        state.update(idleSeconds: 67, timeout: nil, withinGracePeriod: false, uptime: 372)
+        XCTAssertTrue(state.isOff)
+    }
 }

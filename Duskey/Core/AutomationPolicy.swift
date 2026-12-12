@@ -77,14 +77,29 @@ enum AutomationPolicy {
 
 struct InactivityState {
     private(set) var isOff = false
+    private var dimmedAt: TimeInterval = 0
 
-    mutating func update(idleSeconds: TimeInterval, timeout: TimeInterval?, withinGracePeriod: Bool) {
+    mutating func update(idleSeconds: TimeInterval, timeout: TimeInterval?, withinGracePeriod: Bool,
+                         uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         guard idleSeconds.isFinite, idleSeconds >= 0 else { return }
         if let timeout, idleSeconds >= timeout, !withinGracePeriod {
+            if !isOff || idleSeconds < uptime - dimmedAt { dimmedAt = uptime }
             isOff = true
-        } else if isOff, idleSeconds < 1, !withinGracePeriod {
-            // Removing a timeout or ending a slot must not wake an unattended keyboard.
+        } else if isOff, !withinGracePeriod, idleSeconds < max(1, uptime - dimmedAt) {
+            // Input may have occurred while the schedule kept the keyboard dark.
+            // A policy change alone must not wake an unattended keyboard.
             isOff = false
         }
+    }
+
+    func nextCheck(timeout: TimeInterval?, idleSeconds: TimeInterval?,
+                   graceRemaining: TimeInterval, canRelight: Bool, screenAwake: Bool) -> TimeInterval? {
+        guard isOff || timeout != nil else { return nil }
+        if isOff && (!canRelight || !screenAwake) { return nil }
+        guard let idleSeconds, idleSeconds.isFinite, idleSeconds >= 0 else { return 0.5 }
+        if isOff { return 0.08 }
+        guard let timeout else { return nil }
+        // New input can only postpone the earliest possible idle deadline.
+        return max(0.05, graceRemaining, timeout - idleSeconds)
     }
 }

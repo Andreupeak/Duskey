@@ -8,7 +8,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [.library(name: "DuskeyCore", targets: ["DuskeyCore"])],
     targets: [
-        .target(name: "DuskeyCore", path: "Duskey/Core"),
+        .target(name: "DuskeyCore", path: "Duskey/Core", resources: [.copy("CountryRows.txt")]),
         .testTarget(name: "DuskeyCoreTests", dependencies: ["DuskeyCore"])
     ]
 )

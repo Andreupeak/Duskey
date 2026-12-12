@@ -201,4 +201,25 @@ final class PreferencesTests: XCTestCase {
             XCTAssertTrue(Preferences(defaults: defaults).customPeriods.isEmpty)
         }
     }
+
+    @MainActor
+    func testLocationSourceAndTimestampFollowSuccessfulSaveOnly() async {
+        withDefaults { defaults in
+            let prefs = Preferences(defaults: defaults)
+            let first = Date(timeIntervalSince1970: 12345)
+            XCTAssertTrue(prefs.setCoordinates(latitude: 52.5, longitude: 13.4, source: .approximate, updatedAt: first))
+            XCTAssertFalse(prefs.setCoordinates(latitude: .nan, longitude: 0, source: .precise))
+            let reloaded = Preferences(defaults: defaults)
+            XCTAssertEqual(reloaded.solarLocationSource, .approximate)
+            XCTAssertEqual(reloaded.locationUpdatedAt, first)
+            XCTAssertEqual(reloaded.longitude, 13.4)
+            let next = first.addingTimeInterval(60)
+            XCTAssertTrue(reloaded.setCoordinates(latitude: 52.5, longitude: 13.4, source: .precise, updatedAt: next))
+            XCTAssertEqual(Preferences(defaults: defaults).solarLocationSource, .precise)
+            XCTAssertEqual(Preferences(defaults: defaults).locationUpdatedAt, next)
+            reloaded.clearLocation()
+            XCTAssertNil(reloaded.locationUpdatedAt)
+            XCTAssertNil(defaults.object(forKey: "locationUpdatedAt"))
+        }
+    }
 }

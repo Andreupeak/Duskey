@@ -93,11 +93,19 @@ assuming a default city. Brightness previews last three seconds before the curre
 
 **Manual** works without a location service. **Mac Location** asks macOS for a location after
 you select it; only an already authorized, selected Mac Location source can refresh on launch.
-Apple's Location Services may use network services.
+macOS uses information from [nearby Wi-Fi networks](https://support.apple.com/en-gb/guide/mac-help/-mh35873/mac).
+Your App Store region does not choose the location. Your Mac's clock and time zone determine
+the local day and how times are displayed.
+
+In **Periodic → Sun Cycle**, click anywhere on the location row to check the rounded coordinates,
+last successful update and clock time zone. Select **Mac Location** to refresh after travelling.
+A failed lookup keeps the previous schedule and source. Country labels are estimated offline
+using [Natural Earth](https://www.naturalearthdata.com/downloads/50m-cultural-vectors/) boundaries.
+They can be inaccurate near borders or coasts. The coordinates determine the solar schedule.
 
 **IP Estimate** contacts `https://ipapi.co/json/` only after a separate confirmation. That provider
 receives your public IP address. Duskey never silently falls back to it, and does not repeat an
-IP lookup at startup. The request uses an ephemeral session without cookies, cache, or saved credentials.
+IP lookup at startup. A VPN may give you the location of its exit server. The request uses an ephemeral session without cookies, cache, or saved credentials.
 
 Coordinates are rounded to 0.1° before being saved locally, including coordinates from older versions.
 This reduces precision but does not make location anonymous. Preferences are stored unencrypted in

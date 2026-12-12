@@ -39,6 +39,7 @@ final class AutoBacklightController: NSObject, ObservableObject {
     private let prefs = Preferences.shared
     private var evaluationTimer: Timer?
     private var isMonitoring = false
+    private var screenAwake = true
     private var policy: PolicySnapshot?
     private var previewUntilUptime: TimeInterval?
     private var previewBrightnessApplied: Float?
@@ -76,10 +77,18 @@ final class AutoBacklightController: NSObject, ObservableObject {
             }
             .store(in: &cancellables)
 
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.publisher(for: NSWorkspace.screensDidSleepNotification)
+            .merge(with: workspace.publisher(for: NSWorkspace.screensDidWakeNotification))
+            .sink { [weak self] notification in
+                self?.screenAwake = notification.name == NSWorkspace.screensDidWakeNotification
+                self?.evaluate(forcePolicyRefresh: false)
+            }
+            .store(in: &cancellables)
+        workspace.publisher(for: NSWorkspace.willSleepNotification)
             .sink { [weak self] _ in self?.suspendMonitoring() }
             .store(in: &cancellables)
-        NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+        workspace.publisher(for: NSWorkspace.didWakeNotification)
             .sink { [weak self] _ in self?.startMonitoring() }
             .store(in: &cancellables)
     }
@@ -168,12 +177,14 @@ final class AutoBacklightController: NSObject, ObservableObject {
                 : CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .init(rawValue: ~0)!)
             idleSeconds = idle
             inactivity.update(idleSeconds: idle, timeout: policy.timeout,
-                              withinGracePeriod: uptime - launchUptime < 10)
+                              withinGracePeriod: uptime - launchUptime < 10, uptime: uptime)
         }
         if let until = previewUntilUptime, uptime >= until || inactivity.isOff {
             endPreview()
         }
-        if previewUntilUptime == nil {
+        let waitingForInput = inactivity.isOff && !forcePolicyRefresh && !policyExpired
+            && lastAppliedOutput == policy.idle.output
+        if previewUntilUptime == nil && !waitingForInput {
             apply(inactivity.isOff ? policy.idle : policy.normal, uptime: uptime)
         }
         scheduleNextEvaluation(policy: policy, now: now, uptime: uptime, idleSeconds: idleSeconds)
@@ -204,7 +215,9 @@ final class AutoBacklightController: NSObject, ObservableObject {
         var idleDecision = decision
         idleDecision.brightness = 0
         idleDecision.ambient = false
-        idleDecision.statusOverride = "Idle Timeout • " + decision.status
+        if decision.brightness > 0 || decision.ambient {
+            idleDecision.statusOverride = "Idle Timeout • " + decision.status
+        }
         policy = PolicySnapshot(normal: Target(decision), idle: Target(idleDecision),
                                 timeout: AutomationPolicy.idleTimeout(settings: settings, minute: minute),
                                 calculatedAt: now, refreshAt: refreshAt)
@@ -213,18 +226,11 @@ final class AutoBacklightController: NSObject, ObservableObject {
     private func scheduleNextEvaluation(policy: PolicySnapshot, now: Date,
                                         uptime: TimeInterval, idleSeconds: TimeInterval?) {
         var delay = max(0.05, policy.refreshAt.timeIntervalSince(now))
-        if inactivity.isOff {
-            // Only an idle keyboard needs frequent checks for actual input.
-            delay = min(delay, 0.5)
-        } else if let timeout = policy.timeout {
-            if let idleSeconds, idleSeconds.isFinite, idleSeconds >= 0 {
-                let graceRemaining = max(0, 10 - (uptime - launchUptime))
-                // Input can only postpone the idle deadline. Re-read the counter
-                // at the earliest possible timeout, then move the deadline back.
-                delay = min(delay, max(0.05, max(graceRemaining, timeout - idleSeconds)))
-            } else {
-                delay = min(delay, 0.5)
-            }
+        if let next = inactivity.nextCheck(timeout: policy.timeout, idleSeconds: idleSeconds,
+                                           graceRemaining: 10 - (uptime - launchUptime),
+                                           canRelight: policy.normal.output != policy.idle.output,
+                                           screenAwake: screenAwake) {
+            delay = min(delay, next)
         }
         if let until = previewUntilUptime { delay = min(delay, max(0.05, until - uptime)) }
         if let retryAfterUptime { delay = min(delay, max(0.05, retryAfterUptime - uptime)) }

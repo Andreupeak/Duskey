@@ -251,6 +251,148 @@ struct ContentView: View {
     }
 
     // MARK: - Sun Cycle Panel
+    @ViewBuilder
+    private var locationControls: some View {
+        Button {
+            state.showLocationControls.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: state.showLocationControls ? "chevron.down" : "chevron.right")
+                    .frame(width: 12)
+                Text(sun.locationLabel)
+                Spacer(minLength: 4)
+                if let region = sun.regionLabel {
+                    Text(region).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(state.showLocationControls ? "Expanded" : "Collapsed")
+        .help("Show or hide location settings")
+
+        if sun.clockMismatch {
+            Label("Times use \(sun.timeZoneID). If you’ve travelled, refresh your location.",
+                  systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if state.showLocationControls {
+            VStack(alignment: .leading, spacing: 10) {
+                if let coordinates = sun.coordinateLabel {
+                    Text("\(coordinates)  ·  \(sun.timeZoneID)")
+                        .font(.caption.monospacedDigit())
+                        .textSelection(.enabled)
+                    if let updated = prefs.locationUpdatedAt {
+                        let timestamp = updated.formatted(date: .abbreviated, time: .standard)
+                        if sun.lastError == nil && !sun.isLocating && !sun.isFetchingApproximateLocation {
+                            Label("Updated \(timestamp)", systemImage: "checkmark.circle.fill")
+                                .font(.caption).foregroundStyle(.green)
+                        } else {
+                            Text("Last saved \(timestamp)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("Saved location · Last update unknown")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Times shown in \(sun.timeZoneID)").font(.caption)
+                }
+
+                HStack(spacing: 8) {
+                    Button("Mac Location", systemImage: "location.fill") {
+                        state.showManualLocationEditor = false
+                        sun.requestMacLocation()
+                    }
+                    .disabled(sun.isLocating)
+                    .help("Refresh using macOS Location Services")
+                    Button("IP Estimate", systemImage: "network") {
+                        state.showManualLocationEditor = false
+                        state.showApproximateLocationConsent = true
+                    }
+                    .help("Look up your public IP address with ipapi.co")
+                    Button("Manual", systemImage: "pencil") {
+                        sun.beginManualEntry()
+                        state.manualLatitude = prefs.hasSavedLocation ? String(format: "%.1f", prefs.latitude) : ""
+                        state.manualLongitude = prefs.hasSavedLocation ? String(format: "%.1f", prefs.longitude) : ""
+                        state.showManualLocationEditor = true
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if sun.isLocating || sun.isFetchingApproximateLocation {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(sun.isLocating ? "Checking Mac location…" : "Checking IP estimate…")
+                            .font(.caption)
+                    }
+                }
+
+                locationError
+                Text("Mac Location uses macOS Location Services. IP Estimate asks ipapi.co after confirmation and may show your VPN’s location.")
+                    .font(.caption2).foregroundStyle(DuskeyText.muted)
+                Link("IP provider privacy policy", destination: URL(string: "https://ipapi.co/privacy/")!)
+                    .font(.caption2)
+
+                if state.showManualLocationEditor {
+                    HStack(spacing: 10) {
+                        CoordinateField(title: "Latitude", text: $state.manualLatitude)
+                        CoordinateField(title: "Longitude", text: $state.manualLongitude)
+                    }
+                    Text("Latitude −90…90; longitude −180…180.")
+                        .font(.caption2).foregroundStyle(DuskeyText.muted)
+                    Button("Save Manual Location") {
+                        if let coordinate = manualCoordinate,
+                           sun.useManualCoordinates(latitude: coordinate.latitude, longitude: coordinate.longitude) {
+                            state.showManualLocationEditor = false
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(manualCoordinate == nil)
+                }
+
+                if sun.needsSettings {
+                    Button("Open Location Settings") { sun.openLocationSettings() }
+                }
+                if prefs.hasSavedLocation {
+                    Button("Forget Saved Location", role: .destructive) {
+                        sun.clearSavedLocation()
+                        state.showManualLocationEditor = false
+                    }
+                    .font(.caption)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            locationError
+        }
+    }
+
+    @ViewBuilder
+    private var locationError: some View {
+        if let lastError = sun.lastError {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundColor(.orange)
+                Text(prefs.hasSavedLocation ? "\(lastError) Still using the saved location." : lastError)
+                    .font(.caption2)
+                    .foregroundColor(DuskeyText.muted)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.orange.opacity(0.08))
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .transition(.opacity.combined(with: .scale(scale: 0.98)))
+        }
+    }
+
     private var solarSection: some View {
         VStack(spacing: 12) {
             HStack {
@@ -267,87 +409,7 @@ struct ContentView: View {
                     .font(.title2).foregroundStyle(locationPillTint)
             }
 
-            DisclosureGroup(isExpanded: $state.showLocationControls) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Button("Mac Location", systemImage: "location.fill") {
-                            state.showManualLocationEditor = false
-                            sun.requestMacLocation()
-                        }
-                        .help("Use macOS Location Services")
-                        Button("IP Estimate", systemImage: "network") {
-                            state.showManualLocationEditor = false
-                            state.showApproximateLocationConsent = true
-                        }
-                        .help("Look up your public IP address with ipapi.co")
-                        Button("Manual", systemImage: "pencil") {
-                            sun.beginManualEntry()
-                            state.manualLatitude = prefs.hasSavedLocation ? String(format: "%.1f", prefs.latitude) : ""
-                            state.manualLongitude = prefs.hasSavedLocation ? String(format: "%.1f", prefs.longitude) : ""
-                            state.showManualLocationEditor = true
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-
-                    Text("IP Estimate contacts ipapi.co only after confirmation. Mac Location uses Apple's Location Services.")
-                        .font(.caption2).foregroundStyle(DuskeyText.muted)
-                    Link("IP provider privacy policy", destination: URL(string: "https://ipapi.co/privacy/")!)
-                        .font(.caption2)
-
-                    if state.showManualLocationEditor {
-                        HStack(spacing: 10) {
-                            CoordinateField(title: "Latitude", text: $state.manualLatitude)
-                            CoordinateField(title: "Longitude", text: $state.manualLongitude)
-                        }
-                        Text("Latitude −90…90; longitude −180…180.")
-                            .font(.caption2).foregroundStyle(DuskeyText.muted)
-                        Button("Save Manual Location") {
-                            if let coordinate = manualCoordinate,
-                               sun.useManualCoordinates(latitude: coordinate.latitude, longitude: coordinate.longitude) {
-                                state.showManualLocationEditor = false
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(manualCoordinate == nil)
-                    }
-
-                    if sun.needsSettings, prefs.solarLocationSource == .precise {
-                        Button("Open Location Settings") { sun.openLocationSettings() }
-                    }
-                    if prefs.hasSavedLocation {
-                        Text("Saved region: \(String(format: "%.1f, %.1f", prefs.latitude, prefs.longitude)). Rounded to 0.1° and stored on this Mac.")
-                            .font(.caption2).foregroundStyle(DuskeyText.muted)
-                        Button("Forget Saved Location", role: .destructive) {
-                            sun.clearSavedLocation()
-                            state.showManualLocationEditor = false
-                        }
-                        .font(.caption)
-                    }
-                }
-                .padding(.top, 8)
-            } label: {
-                Text(sun.locationLabel).font(.caption.weight(.medium))
-            }
-            .tint(.indigo)
-
-            if let lastError = sun.lastError {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
-                    Text(lastError)
-                        .font(.caption2)
-                        .foregroundColor(DuskeyText.muted)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.orange.opacity(0.08))
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
-            }
+            locationControls
 
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
@@ -912,13 +974,18 @@ struct ContentView: View {
                 Label(sun.isLocating ? "Finding Mac Location…" : "Use Mac Location",
                       systemImage: "location.fill")
                     .font(.caption.weight(.semibold))
-                    .foregroundColor(sun.isAuthorized ? .green : .white)
+                    .foregroundColor(.white)
                     .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(sun.isAuthorized ? Color.green.opacity(0.12) : Color.indigo, in: Capsule())
+                    .background(Color.indigo, in: Capsule())
             }
             .buttonStyle(PressableStyle())
             .padding(.top, 4)
+            .disabled(sun.isLocating)
 
+            if sun.lastError == nil, !sun.isLocating, let region = sun.regionLabel {
+                Label("Using \(region)", systemImage: "checkmark.circle.fill")
+                    .font(.caption).foregroundStyle(.green)
+            }
             if let error = sun.lastError {
                 Text(error).font(.caption2).foregroundStyle(.orange)
                     .multilineTextAlignment(.center)

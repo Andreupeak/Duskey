@@ -93,7 +93,11 @@ final class Preferences: ObservableObject {
         didSet { defaults.set(hasSavedLocation, forKey: "hasSavedLocation") }
     }
 
-    @Published var solarLocationSourceRaw: String {
+    @Published private(set) var locationUpdatedAt: Date? {
+        didSet { defaults.set(locationUpdatedAt, forKey: "locationUpdatedAt") }
+    }
+
+    @Published private var solarLocationSourceRaw: String {
         didSet { defaults.set(solarLocationSourceRaw, forKey: solarLocationSourceKey) }
     }
 
@@ -164,7 +168,9 @@ final class Preferences: ObservableObject {
         }
         latitude = coordinate?.latitude ?? 0
         longitude = coordinate?.longitude ?? 0
-        hasSavedLocation = coordinate != nil && (defaults.object(forKey: "hasSavedLocation") as? Bool ?? true)
+        let saved = coordinate != nil && (defaults.object(forKey: "hasSavedLocation") as? Bool ?? true)
+        hasSavedLocation = saved
+        locationUpdatedAt = saved ? defaults.object(forKey: "locationUpdatedAt") as? Date : nil
         let savedUseCoreLocation = defaults.bool(forKey: "useCoreLocation")
         let source = defaults.string(forKey: solarLocationSourceKey)
             .flatMap(SolarLocationSource.init(rawValue:))
@@ -191,22 +197,26 @@ final class Preferences: ObservableObject {
             defaults.set(latitude, forKey: "latitude")
             defaults.set(longitude, forKey: "longitude")
         } else {
+            defaults.removeObject(forKey: "locationUpdatedAt")
             defaults.removeObject(forKey: "latitude")
             defaults.removeObject(forKey: "longitude")
         }
 
     }
 
-    var solarLocationSource: SolarLocationSource {
+    private(set) var solarLocationSource: SolarLocationSource {
         get { SolarLocationSource(rawValue: solarLocationSourceRaw) ?? .manual }
         set { solarLocationSourceRaw = newValue.rawValue }
     }
 
     @discardableResult
-    func setCoordinates(latitude: Double, longitude: Double) -> Bool {
+    func setCoordinates(latitude: Double, longitude: Double, source: SolarLocationSource = .manual,
+                        updatedAt: Date = Date()) -> Bool {
         guard let coordinate = LocationCoordinate(latitude: latitude, longitude: longitude)?.roundedForStorage else { return false }
         if self.latitude != coordinate.latitude { self.latitude = coordinate.latitude }
         if self.longitude != coordinate.longitude { self.longitude = coordinate.longitude }
+        if solarLocationSource != source { solarLocationSource = source }
+        locationUpdatedAt = updatedAt
         if !hasSavedLocation { hasSavedLocation = true }
         return true
     }
@@ -215,6 +225,7 @@ final class Preferences: ObservableObject {
         latitude = 0
         longitude = 0
         hasSavedLocation = false
+        locationUpdatedAt = nil
         solarLocationSource = .manual
         defaults.removeObject(forKey: "latitude")
         defaults.removeObject(forKey: "longitude")
